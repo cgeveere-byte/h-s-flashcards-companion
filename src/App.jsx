@@ -49,8 +49,34 @@ export default function App() {
   ]);
   const [active, setActive] = useState(0);
   const [previews, setPreviews] = useState({});
+  const [dirHandle, setDirHandle] = useState(null);
+  const [status, setStatus] = useState('');
 
   const group = groups[active] || groups[0];
+
+  const pickGroupsDir = async () => {
+    if (!window.showDirectoryPicker) {
+      setStatus('This browser cannot write folders. Use Chrome or Edge.');
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      setDirHandle(handle);
+      setStatus(`Writing into ${handle.name}`);
+    } catch (e) {
+      if (e && e.name !== 'AbortError') setStatus(String(e.message || e));
+    }
+  };
+
+  const writeImage = async (groupName, file) => {
+    if (!dirHandle) throw new Error('Pick the groups folder first');
+    const groupDir = await dirHandle.getDirectoryHandle(groupName, { create: true });
+    const imagesDir = await groupDir.getDirectoryHandle('images', { create: true });
+    const fileHandle = await imagesDir.getFileHandle(file.name, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(file);
+    await writable.close();
+  };
 
   const updateCard = (i, patch) => {
     setGroups((gs) => gs.map((g, gi) => {
@@ -60,13 +86,23 @@ export default function App() {
     }));
   };
 
-  const pickImage = (cardIndex, side, file) => {
+  const pickImage = async (cardIndex, side, file) => {
     const card = group.cards[cardIndex];
     if (!card) return;
     const path = `images/${file.name}`;
     const url = URL.createObjectURL(file);
     updateCard(cardIndex, side === 'front' ? { frontImage: path } : { backImage: path });
     setPreviews((p) => ({ ...p, [`${card.id}:${side}`]: url }));
+    if (!dirHandle) {
+      setStatus('Path set. Pick the groups folder so Browse can copy the file.');
+      return;
+    }
+    try {
+      await writeImage(group.name, file);
+      setStatus(`Copied ${file.name} → ${group.name}/images/`);
+    } catch (e) {
+      setStatus(`Could not copy: ${e.message || e}`);
+    }
   };
 
   const addCard = () => {
@@ -79,8 +115,27 @@ export default function App() {
     setActive(groups.length);
   };
 
-  const exportPack = () => {
+  const exportPack = async () => {
     const index = { groups: groups.map((g) => g.name) };
+    if (dirHandle) {
+      try {
+        const indexHandle = await dirHandle.getFileHandle('index.json', { create: true });
+        const iw = await indexHandle.createWritable();
+        await iw.write(JSON.stringify(index, null, 2));
+        await iw.close();
+        for (const g of groups) {
+          const groupDir = await dirHandle.getDirectoryHandle(g.name, { create: true });
+          const cardHandle = await groupDir.getFileHandle('cards.json', { create: true });
+          const cw = await cardHandle.createWritable();
+          await cw.write(JSON.stringify({ cards: g.cards }, null, 2));
+          await cw.close();
+        }
+        setStatus('Wrote index.json and cards.json into the groups folder.');
+        return;
+      } catch (e) {
+        setStatus(`Write failed: ${e.message || e}`);
+      }
+    }
     const files = [{ name: 'groups/index.json', text: JSON.stringify(index, null, 2) }];
     groups.forEach((g) => {
       files.push({
@@ -96,7 +151,7 @@ export default function App() {
       a.click();
       URL.revokeObjectURL(a.href);
     });
-    alert('Downloaded index.json and each cards.json. Put them in groups/<name>/ on the Pi. Drop the browsed images into groups/<name>/images/ using the same filenames.');
+    setStatus('Downloaded JSON. Pick the groups folder so Export and Browse can write files directly.');
   };
 
   return (
@@ -104,15 +159,17 @@ export default function App() {
       <h1 style={{ marginTop: 0 }}>Flashcards companion</h1>
       <p style={{ opacity: 0.7 }}>Edit groups and cards. Browse sets the image path to images/filename. Copy that file into the group images folder on the Pi.</p>
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
         {groups.map((g, i) => (
           <button key={g.name} onClick={() => setActive(i)} style={{ fontWeight: i === active ? 700 : 400 }}>
             {g.name}
           </button>
         ))}
         <button onClick={addGroup}>+ group</button>
+        <button onClick={pickGroupsDir}>{dirHandle ? `Folder: ${dirHandle.name}` : 'Pick groups folder'}</button>
         <button onClick={exportPack}>Export JSON</button>
       </div>
+      {status && <div style={{ marginBottom: 12, fontSize: 14, opacity: 0.75 }}>{status}</div>}
 
       {group && (
         <div>
